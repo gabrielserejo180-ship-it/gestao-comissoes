@@ -949,6 +949,21 @@
 
   .vendedor-card:hover { background: rgba(255,255,255,0.02); }
 
+  .btn-dp {
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: #a78bfa;
+    background: rgba(167,139,250,0.08);
+    border: 1px solid rgba(167,139,250,0.3);
+    border-radius: 6px;
+    padding: 5px 9px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .btn-dp:hover { background: rgba(167,139,250,0.18); border-color: rgba(167,139,250,0.5); }
+
   .vendedor-left {
     display: flex;
     align-items: center;
@@ -1664,6 +1679,10 @@
         Repasses
         <span class="main-tab-badge" id="repasseBadge">0</span>
       </button>
+      <button class="main-tab" id="tabPlanilhaDP" onclick="trocarAba('planilhadp')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 00-2 2v14a2 2 0 002 2h3M16 3h3a2 2 0 012 2v14a2 2 0 01-2 2h-3M8 3v18M16 3v18"/></svg>
+        Planilha DP
+      </button>
 
     </div>
 
@@ -1778,6 +1797,33 @@
       </div>
       <div id="repasseGrid"></div>
     </div><!-- /abaRepasses -->
+
+    <!-- ABA PLANILHA DP -->
+    <div id="abaPlanilhaDP" style="display:none">
+      <div class="section-divider">
+        <span class="section-label">Juntar Planilhas DP</span>
+        <div class="divider-line"></div>
+      </div>
+      <p style="font-size:0.82rem;color:var(--text2);line-height:1.6;max-width:640px;margin:0 auto 20px">
+        Gere a planilha individual (<strong>COMISSOES DP-&lt;REPRESENTANTE&gt;</strong>) pelo botão <strong style="color:#a78bfa">DP</strong> no card de cada representante, na aba Comissões. Depois, selecione vários desses arquivos aqui para juntá-los em um único arquivo — cada um vira uma aba nomeada com o representante.
+      </p>
+      <div class="upload-card" style="max-width:520px;margin:0 auto 16px;padding:16px" onclick="document.getElementById('juntarDPArquivos').click()">
+        <input type="file" id="juntarDPArquivos" accept=".xlsx,.xls" multiple style="display:none" onchange="atualizarStatusJuntarDP(this)">
+        <div style="display:flex;align-items:center;gap:12px">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="1.5" width="28" height="28"><path d="M8 3H5a2 2 0 00-2 2v14a2 2 0 002 2h3M16 3h3a2 2 0 012 2v14a2 2 0 01-2 2h-3M8 3v18M16 3v18"/></svg>
+          <div>
+            <div style="font-size:0.82rem;font-weight:600;color:var(--text)">Selecionar planilhas DP</div>
+            <div style="font-size:0.72rem;color:var(--text3);margin-top:2px" id="juntarDPStatus">Nenhum arquivo selecionado</div>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:center">
+        <button class="btn-primary" id="btnJuntarDP" onclick="confirmarJuntarDP()" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Juntar e Baixar
+        </button>
+      </div>
+    </div><!-- /abaPlanilhaDP -->
 
     <!-- ABA SUPORTE -->
 
@@ -2013,7 +2059,7 @@ function _toDateStr(v) {
 
 function parsePlanilha1(rows) {
   const result = {};
-  let colDoc = -1, colEmissao = -1, colVenc = -1, colPessoa = -1, colReceb = -1;
+  let colDoc = -1, colEmissao = -1, colVenc = -1, colPessoa = -1, colReceb = -1, colValor = -1;
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -2028,6 +2074,8 @@ function parsePlanilha1(rows) {
         else if (h.includes('venci') || h.includes('venc')) colVenc = j;
         else if (h.includes('pessoa')) colPessoa = j;
         else if (h.includes('receb')) colReceb = j;
+        // "Valor da Parcela" / "Valor Faturado" / "Valor" — valor total faturado da parcela (não confundir com "Valor Recebido", já tratado acima)
+        else if (h.includes('valor')) colValor = j;
       }
       continue;
     }
@@ -2052,13 +2100,17 @@ function parsePlanilha1(rows) {
 
     const clienteNorm = normalizar(clienteNome);
     if (!result[clienteNorm]) result[clienteNorm] = { nome: clienteNome, docs: {} };
-    if (!result[clienteNorm].docs[docBase]) result[clienteNorm].docs[docBase] = { maxParcela: 0, pagas: 0, emissoes: [] };
+    if (!result[clienteNorm].docs[docBase]) result[clienteNorm].docs[docBase] = { maxParcela: 0, pagas: 0, emissoes: [], valorFaturado: 0, valorRecebido: 0 };
 
     const entry = result[clienteNorm].docs[docBase];
     if (numParcela > entry.maxParcela) entry.maxParcela = numParcela;
 
     const receb = colReceb >= 0 ? parseNum(row[colReceb]) : 0;
     if (receb > 0) entry.pagas += 1;
+
+    const valorParcela = colValor >= 0 ? parseNum(row[colValor]) : 0;
+    entry.valorFaturado += valorParcela;
+    entry.valorRecebido += receb;
 
     const emissao = colEmissao >= 0 ? String(row[colEmissao] || '').trim() : '';
     const venc = colVenc >= 0 ? String(row[colVenc] || '').trim() : '';
@@ -2168,6 +2220,7 @@ function cruzar(p1, p2) {
       for (const docBase in cliP2.docs) {
         const pecas = cliP2.docs[docBase];
         let parcelas = 1, pagas = 0, aVista = false, emissao = '', vencimento = '', vencimentosPorParcela = [];
+        let valorFaturadoDoc = 0, valorRecebidoDoc = 0;
 
         if (cliP1) {
           const docP1 = cliP1.docs[docBase] || encontrarChaveNorm(cliP1.docs, normalizar(docBase));
@@ -2175,6 +2228,8 @@ function cruzar(p1, p2) {
             parcelas = docP1.maxParcela || 1;
             pagas = docP1.pagas || 0;
             aVista = docP1.aVista || false;
+            valorFaturadoDoc = docP1.valorFaturado || 0;
+            valorRecebidoDoc = docP1.valorRecebido || 0;
             if (docP1.emissoes && docP1.emissoes.length > 0) {
               emissao = _toDateStr(docP1.emissoes[0].emissao);
               // Guarda vencimento por índice de parcela (ordenado)
@@ -2203,7 +2258,7 @@ function cruzar(p1, p2) {
           return { ...p, parcelas, pagas, porParcela, comissao };
         });
 
-        resultado[vendedor].clientes[nomeCliente].compras.push({ docBase, parcelas, pagas, aVista, emissao, vencimento, vencimentosPorParcela, pecas: pecasCalc, totalCompra, valorBruto });
+        resultado[vendedor].clientes[nomeCliente].compras.push({ docBase, parcelas, pagas, aVista, emissao, vencimento, vencimentosPorParcela, pecas: pecasCalc, totalCompra, valorBruto, valorFaturado: valorFaturadoDoc, valorRecebido: valorRecebidoDoc });
         resultado[vendedor].clientes[nomeCliente].totalComissao += totalCompra;
       }
 
@@ -2581,9 +2636,11 @@ function mostrarFeedbackSuporte(msg, tipo) {
 function trocarAba(aba) {
   document.getElementById('abaComissoes').style.display = aba === 'comissoes' ? '' : 'none';
   document.getElementById('abaRepasses').style.display = aba === 'repasses' ? '' : 'none';
+  document.getElementById('abaPlanilhaDP').style.display = aba === 'planilhadp' ? '' : 'none';
 
   document.getElementById('tabComissoes').classList.toggle('active', aba === 'comissoes');
   document.getElementById('tabRepasses').classList.toggle('active', aba === 'repasses');
+  document.getElementById('tabPlanilhaDP').classList.toggle('active', aba === 'planilhadp');
 
   if (aba === 'repasses') renderizarRepasses();
 }
@@ -3128,6 +3185,27 @@ function exportarRepasses(periodo) {
   ];
 
   XLSX.utils.book_append_sheet(wb, ws, per.replace(/[\/\\?*\[\]]/g, '-').slice(0, 31));
+
+  // Aba de detalhe por parcela — é a partir dela que "Planilha de Repasses Anteriores" restaura o histórico.
+  const detalhe = [['REPRESENTANTE', 'CLIENTE', 'DOCUMENTO', 'PARCELA', 'VALOR']];
+  for (const vend in resultadoGlobal) {
+    for (const cli in resultadoGlobal[vend].clientes) {
+      for (const compra of resultadoGlobal[vend].clientes[cli].compras) {
+        const bruto = compra.valorBruto || 0;
+        const valPorParcela = bruto / (compra.parcelas || 1);
+        for (let i = 1; i <= compra.parcelas; i++) {
+          const key = repasseKey(vend, cli, compra.docBase) + '|||' + i;
+          if (repasseState[key]) {
+            detalhe.push([vend, cli, compra.docBase, i + '/' + compra.parcelas, parseFloat(valPorParcela.toFixed(2))]);
+          }
+        }
+      }
+    }
+  }
+  const wsDet = XLSX.utils.aoa_to_sheet(detalhe);
+  wsDet['!cols'] = [{ wch: 32 }, { wch: 32 }, { wch: 18 }, { wch: 10 }, { wch: 14 }];
+  XLSX.utils.book_append_sheet(wb, wsDet, 'Repassados');
+
   XLSX.writeFile(wb, `comissoes_${per.replace(/[^a-z0-9]/gi,'_')}.xlsx`);
   } catch(e) { alert('Erro na exportação: ' + e.message); }
 }
@@ -3163,6 +3241,7 @@ function renderizar(resultado) {
       </div>
       <div class="vendedor-right">
         <div class="vendedor-total">${fmt(dados.totalComissao)}</div>
+        <button class="btn-dp" title="Gerar planilha DP" onclick="event.stopPropagation(); abrirModalDP('${vend.replace(/'/g, "\\'")}')">DP</button>
         <div class="chevron-btn">
           <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4l4 4 4-4"/></svg>
         </div>
@@ -3366,7 +3445,240 @@ function exportarExcel() {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(detData), 'Detalhamento');
   XLSX.writeFile(wb, 'comissoes.xlsx');
 }
+
+// ─── PLANILHA DP (COMISSOES DP-<REPRESENTANTE>) ───
+const MESES_PT = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+const DP_HEADER = ['MÊS', 'VALOR FATURADO', 'RECEBIDO', 'VALOR DA NF', 'PAGO', 'PAGAR', 'SALDO',
+  'VALOR TOTAL VALOR FATURADO', 'VALOR TOTAL RECEBIDO', 'VALOR TOTAL VALOR DA NF', 'VALOR TOTAL PAGO', 'VALOR TOTAL PAGAR', 'VALOR TOTAL SALDO'];
+let vendDPAtual = null;
+
+function abrirModalDP(vend) {
+  vendDPAtual = vend;
+  document.getElementById('dpVendNome').textContent = vend;
+  const hoje = new Date();
+  document.getElementById('dpMes').value = hoje.toISOString().slice(0, 7);
+  document.getElementById('dpArquivoAnterior').value = '';
+  document.getElementById('modalDP').style.display = 'flex';
+}
+
+function fecharModalDP() {
+  document.getElementById('modalDP').style.display = 'none';
+}
+
+// Lê uma planilha DP já exportada anteriormente e devolve as linhas de mês já lançadas
+// (ignora o título mesclado e o cabeçalho — linhas 1 e 2).
+function lerArquivoDP(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = e => {
+      try {
+        const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+        const linhas = aoa.slice(2).filter(r => r && String(r[0] || '').trim());
+        resolve(linhas);
+      } catch (err) { reject(err); }
+    };
+    reader.onerror = () => reject(new Error('Falha ao ler o arquivo.'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function confirmarGerarDP() {
+  const mes = document.getElementById('dpMes').value;
+  if (!mes) { alert('Selecione o mês de referência.'); return; }
+  const [ano, m] = mes.split('-');
+  const mesLabel = MESES_PT[parseInt(m, 10) - 1].toUpperCase();
+
+  let linhasAnteriores = [];
+  const arquivo = document.getElementById('dpArquivoAnterior').files[0];
+  if (arquivo) {
+    try {
+      linhasAnteriores = await lerArquivoDP(arquivo);
+    } catch (err) {
+      alert('Não consegui ler a planilha anterior: ' + err.message);
+      return;
+    }
+  }
+
+  gerarPlanilhaDP(vendDPAtual, mesLabel, linhasAnteriores);
+  fecharModalDP();
+}
+
+// Calcula os totais de um representante (Faturado, Recebido, Valor NF, Pago, Pagar, Saldo)
+// reaproveitando a mesma lógica de repasse por parcela usada no Relatório de Repasses (gerarPDF).
+function calcularTotaisDP(vend) {
+  const dados = resultadoGlobal && resultadoGlobal[vend];
+  if (!dados) return null;
+
+  let faturado = 0, recebido = 0, pago = 0, pagar = 0, aberto = 0;
+
+  for (const cli in dados.clientes) {
+    const cliData = dados.clientes[cli];
+    cliData.compras.forEach(compra => {
+      faturado += compra.valorFaturado || 0;
+      recebido += compra.valorRecebido || 0;
+
+      const bruto = compra.valorBruto || 0;
+      const valPorParcela = bruto / (compra.parcelas || 1);
+      for (let i = 1; i <= compra.parcelas; i++) {
+        const key = repasseKey(vend, cli, compra.docBase) + '|||' + i;
+        if (repasseState[key]) pago += valPorParcela;
+        else if (i <= compra.pagas) pagar += valPorParcela;
+        else aberto += valPorParcela;
+      }
+    });
+  }
+
+  const valorNF = pago + pagar + aberto; // = soma do valorBruto de todas as compras
+  const saldo = valorNF - pago - pagar; // == aberto, mantido explícito para clareza da fórmula
+
+  return { faturado, recebido, valorNF, pago, pagar, saldo };
+}
+
+// Gera (ou atualiza) a planilha DP de um representante, acrescentando o mês atual
+// como nova linha e recalculando as colunas "VALOR TOTAL ..." como total acumulado.
+function gerarPlanilhaDP(vend, mesLabel, linhasAnteriores) {
+  const totais = calcularTotaisDP(vend);
+  if (!totais) { alert('Não há dados calculados para ' + vend + '.'); return; }
+
+  linhasAnteriores = linhasAnteriores || [];
+  const ultima = linhasAnteriores[linhasAnteriores.length - 1];
+  const acum = ultima
+    ? { faturado: parseNum(ultima[7]), recebido: parseNum(ultima[8]), valorNF: parseNum(ultima[9]), pago: parseNum(ultima[10]), pagar: parseNum(ultima[11]), saldo: parseNum(ultima[12]) }
+    : { faturado: 0, recebido: 0, valorNF: 0, pago: 0, pagar: 0, saldo: 0 };
+
+  const novaLinha = [
+    mesLabel, totais.faturado, totais.recebido, totais.valorNF, totais.pago, totais.pagar, totais.saldo,
+    acum.faturado + totais.faturado,
+    acum.recebido + totais.recebido,
+    acum.valorNF + totais.valorNF,
+    acum.pago + totais.pago,
+    acum.pagar + totais.pagar,
+    acum.saldo + totais.saldo
+  ];
+
+  const titulo = 'COMISSOES DP-' + vend.toUpperCase();
+  const aoa = [[titulo], DP_HEADER, ...linhasAnteriores, novaLinha];
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: DP_HEADER.length - 1 } }];
+  ws['!cols'] = [{ wch: 12 }, { wch: 16 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 12 },
+    { wch: 22 }, { wch: 20 }, { wch: 20 }, { wch: 18 }, { wch: 18 }, { wch: 18 }];
+
+  // Formatação numérica de todas as colunas de valor (B..M) em todas as linhas de dados
+  const colunasValor = ['B','C','D','E','F','G','H','I','J','K','L','M'];
+  for (let r = 3; r <= aoa.length; r++) {
+    colunasValor.forEach(col => {
+      const ref = col + r;
+      if (ws[ref]) ws[ref].z = '#,##0.00';
+    });
+  }
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'DP');
+  const nomeArquivo = 'comissoes-dp-' + normalizar(vend).replace(/\s+/g, '-') + '.xlsx';
+  XLSX.writeFile(wb, nomeArquivo);
+}
+
+// ─── JUNTAR VÁRIAS PLANILHAS DP EM UMA SÓ (uma aba por representante) ───
+function atualizarStatusJuntarDP(input) {
+  const n = input.files.length;
+  document.getElementById('juntarDPStatus').textContent = n
+    ? n + ' arquivo' + (n !== 1 ? 's' : '') + ' selecionado' + (n !== 1 ? 's' : '')
+    : 'Nenhum arquivo selecionado';
+  document.getElementById('btnJuntarDP').disabled = n === 0;
+  input.closest('.upload-card').classList.toggle('loaded', n > 0);
+}
+
+function lerWorkbook(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = e => {
+      try { resolve(XLSX.read(new Uint8Array(e.target.result), { type: 'array' })); }
+      catch (err) { reject(err); }
+    };
+    reader.onerror = () => reject(new Error('Falha ao ler ' + file.name));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+// Garante nome de aba válido e único (limite do Excel: 31 caracteres, sem \ / ? * [ ] :)
+function nomeAbaValido(nome, usados) {
+  let base = String(nome || 'Representante').replace(/[\\\/\?\*\[\]:]/g, '-').trim().slice(0, 31) || 'Representante';
+  let final = base, i = 2;
+  while (usados.has(final.toLowerCase())) {
+    final = (base.slice(0, 28) + '_' + i).slice(0, 31);
+    i++;
+  }
+  usados.add(final.toLowerCase());
+  return final;
+}
+
+async function confirmarJuntarDP() {
+  const input = document.getElementById('juntarDPArquivos');
+  const arquivos = Array.from(input.files);
+  if (!arquivos.length) { alert('Selecione ao menos um arquivo.'); return; }
+
+  const btn = document.getElementById('btnJuntarDP');
+  btn.disabled = true;
+  const textoOriginal = btn.innerHTML;
+  btn.textContent = 'Juntando…';
+
+  const wbOut = XLSX.utils.book_new();
+  const usados = new Set();
+  let comErro = [];
+
+  for (const file of arquivos) {
+    try {
+      const wb = await lerWorkbook(file);
+      const sheetName = wb.SheetNames[0];
+      const ws = wb.Sheets[sheetName];
+      const tituloCell = ws['A1'] ? String(ws['A1'].v || '') : '';
+      const nomeRep = tituloCell.replace(/^COMISSOES DP-/i, '').trim() || file.name.replace(/\.xlsx?$/i, '');
+      const aba = nomeAbaValido(nomeRep, usados);
+      XLSX.utils.book_append_sheet(wbOut, ws, aba);
+    } catch (err) {
+      comErro.push(file.name);
+      console.error('Erro ao processar ' + file.name, err);
+    }
+  }
+
+  btn.innerHTML = textoOriginal;
+  btn.disabled = false;
+
+  if (!wbOut.SheetNames.length) { alert('Nenhuma planilha válida encontrada nos arquivos selecionados.'); return; }
+
+  XLSX.writeFile(wbOut, 'comissoes-dp-todos.xlsx');
+  if (comErro.length) alert('Alguns arquivos não puderam ser lidos e foram ignorados: ' + comErro.join(', '));
+}
 </script>
+
+<!-- MODAL GERAR PLANILHA DP -->
+<div id="modalDP" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:2000;align-items:center;justify-content:center">
+  <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px;width:420px;max-width:95vw">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px">
+      <div style="font-family:Syne,sans-serif;font-size:1rem;font-weight:800">Gerar Planilha DP</div>
+      <button onclick="fecharModalDP()" style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:1.2rem">✕</button>
+    </div>
+    <div style="margin-bottom:14px;font-size:0.82rem;color:var(--text3)">Representante: <strong id="dpVendNome" style="color:var(--text1)"></strong></div>
+    <div style="margin-bottom:20px">
+      <label class="suporte-label">Mês de referência</label>
+      <input type="month" id="dpMes" class="suporte-input" style="color-scheme:dark">
+    </div>
+    <div style="margin-bottom:20px">
+      <label class="suporte-label">Planilha DP anterior (opcional — para acumular o total)</label>
+      <input type="file" id="dpArquivoAnterior" accept=".xlsx,.xls" class="suporte-input">
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn-ghost" onclick="fecharModalDP()">Cancelar</button>
+      <button class="btn-primary" onclick="confirmarGerarDP()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Gerar
+      </button>
+    </div>
+  </div>
+</div>
 
 <!-- MODAL EXPORTAR COM PERÍODO -->
 <div id="modalExportar" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:2000;align-items:center;justify-content:center">
