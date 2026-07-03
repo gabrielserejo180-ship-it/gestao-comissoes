@@ -2074,8 +2074,10 @@ function parsePlanilha1(rows) {
         else if (h.includes('venci') || h.includes('venc')) colVenc = j;
         else if (h.includes('pessoa')) colPessoa = j;
         else if (h.includes('receb')) colReceb = j;
-        // "Valor da Parcela" / "Valor Faturado" / "Valor" — valor total faturado da parcela (não confundir com "Valor Recebido", já tratado acima)
-        else if (h.includes('valor')) colValor = j;
+        // "Valor da Parcela" / "Valor Faturado" — evita colidir com "Valor em Aberto" ou "Valor Recebido" (já tratados acima)
+        else if (h.includes('valor') && !h.includes('aberto')) {
+          if (colValor < 0 || h.includes('parcela') || h.includes('faturado') || h.includes('titulo')) colValor = j;
+        }
       }
       continue;
     }
@@ -2672,7 +2674,7 @@ function atualizarRepasseDoc(vend, cli, doc) {
   if (!compra) return;
   const safeDoc = (vend + cli + doc).replace(/[^a-z0-9]/gi, '_');
   const repassadas = contarRepassadasDoc(vend, cli, doc, compra.parcelas);
-  const valPorParcela = compra.totalCompra / (compra.parcelas || 1);
+  const valPorParcela = (compra.valorBruto || 0) / (compra.parcelas || 1);
   const valRepassado = valPorParcela * repassadas;
   const el = document.getElementById('docstatus-' + safeDoc);
   if (el) el.innerHTML = repassadas === 0
@@ -2698,9 +2700,9 @@ function calcularRepasseTotais() {
     if (!ativos.has(vend.toLowerCase())) continue;
     for (const cli in resultadoGlobal[vend].clientes) {
       for (const compra of resultadoGlobal[vend].clientes[cli].compras) {
-        totalComissao += compra.totalCompra;
+        totalComissao += (compra.valorBruto || 0);
         const repassadas = contarRepassadasDoc(vend, cli, compra.docBase, compra.parcelas);
-        const valPorParcela = compra.totalCompra / (compra.parcelas || 1);
+        const valPorParcela = (compra.valorBruto || 0) / (compra.parcelas || 1);
         totalRepassado += valPorParcela * repassadas;
       }
     }
@@ -2714,9 +2716,9 @@ function atualizarRepasseVend(vend) {
   let total = 0, repassado = 0;
   for (const cli in resultadoGlobal[vend].clientes) {
     for (const compra of resultadoGlobal[vend].clientes[cli].compras) {
-      total += compra.totalCompra;
+      total += (compra.valorBruto || 0);
       const repassadas = contarRepassadasDoc(vend, cli, compra.docBase, compra.parcelas);
-      const valPorParcela = compra.totalCompra / (compra.parcelas || 1);
+      const valPorParcela = (compra.valorBruto || 0) / (compra.parcelas || 1);
       repassado += valPorParcela * repassadas;
     }
   }
@@ -2782,7 +2784,7 @@ function renderizarRepasses() {
       let docRows = '';
       cliData.compras.forEach(compra => {
         const safeDoc = (vend + cli + compra.docBase).replace(/[^a-z0-9]/gi, '_');
-        const valPorParcela = compra.totalCompra / (compra.parcelas || 1);
+        const valPorParcela = (compra.valorBruto || 0) / (compra.parcelas || 1);
         const tipoBadge = compra.aVista
           ? `<span class="badge badge-vista">À Vista</span>`
           : `<span class="badge badge-parc">${compra.parcelas}×</span>`;
@@ -2817,7 +2819,7 @@ function renderizarRepasses() {
               ${tipoBadge}
             </div>
             <div class="repasse-doc-right">
-              <span class="repasse-doc-val">${fmt(compra.totalCompra)}</span>
+              <span class="repasse-doc-val">${fmt(compra.valorBruto || 0)}</span>
               <div id="docstatus-${safeDoc}"><span class="rpill rpill-gray">0/${compra.parcelas} parc.</span></div>
             </div>
           </div>
@@ -3032,7 +3034,7 @@ function gerarPDF() {
       if (tipoRel === 'resumido') {
         let cliRepassado = 0, cliARepassar = 0, cliAberto = 0;
         cliData.compras.forEach(compra => {
-          const valPorParcela = compra.totalCompra / (compra.parcelas || 1);
+          const valPorParcela = (compra.valorBruto || 0) / (compra.parcelas || 1);
           for (let i = 1; i <= compra.parcelas; i++) {
             const key = repasseKey(vend, cli, compra.docBase) + '|||' + i;
             if (repasseState[key]) { cliRepassado += valPorParcela; vendRepassado += valPorParcela; vendComissao += valPorParcela; }
