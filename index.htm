@@ -1758,6 +1758,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
           Gerar PDF
         </button>
+        <button class="btn-ghost" onclick="abrirModalExportarDPTodos()" style="color:#a78bfa;border-color:rgba(167,139,250,0.3)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 00-2 2v14a2 2 0 002 2h3M16 3h3a2 2 0 012 2v14a2 2 0 01-2 2h-3M8 3v18M16 3v18"/></svg>
+          Exportar Planilha DP
+        </button>
       </div>
 
       <!-- MODAL RELATÓRIO -->
@@ -3583,6 +3587,76 @@ function gerarPlanilhaDP(vend, mesLabel, linhasAnteriores) {
   XLSX.writeFile(wb, nomeArquivo);
 }
 
+// ─── EXPORTAR PLANILHA DP DE TODOS OS REPRESENTANTES (uma linha por representante) ───
+function abrirModalExportarDPTodos() {
+  if (!resultadoGlobal) { alert('Calcule as comissões primeiro.'); return; }
+  const hoje = new Date();
+  document.getElementById('dpTodosMes').value = hoje.toISOString().slice(0, 7);
+  document.getElementById('modalExportarDPTodos').style.display = 'flex';
+}
+
+function fecharModalExportarDPTodos() {
+  document.getElementById('modalExportarDPTodos').style.display = 'none';
+}
+
+function confirmarExportarDPTodos() {
+  const mes = document.getElementById('dpTodosMes').value;
+  if (!mes) { alert('Selecione o mês de referência.'); return; }
+  const [ano, m] = mes.split('-');
+  const mesLabel = MESES_PT[parseInt(m, 10) - 1].toUpperCase();
+  gerarPlanilhaDPTodos(mesLabel);
+  fecharModalExportarDPTodos();
+}
+
+// Gera uma única planilha com todos os representantes, uma linha por representante,
+// nas colunas do modelo DP (Valor Faturado, Recebido, Valor da NF, Pago, Pagar, Saldo).
+function gerarPlanilhaDPTodos(mesLabel) {
+  if (!resultadoGlobal) { alert('Calcule as comissões primeiro.'); return; }
+
+  const header = ['REPRESENTANTE', 'VALOR FATURADO', 'RECEBIDO', 'VALOR DA NF', 'PAGO', 'PAGAR', 'SALDO'];
+  const rows = [
+    [`COMISSÕES DP — ${mesLabel}`],
+    [`Emitido em: ${new Date().toLocaleDateString('pt-BR')}`],
+    [],
+    header
+  ];
+
+  let totFat = 0, totReceb = 0, totNF = 0, totPago = 0, totPagar = 0, totSaldo = 0;
+  Object.keys(resultadoGlobal).sort((a, b) => a.localeCompare(b)).forEach(vend => {
+    const t = calcularTotaisDP(vend);
+    if (!t) return;
+    rows.push([vend,
+      parseFloat(t.faturado.toFixed(2)), parseFloat(t.recebido.toFixed(2)), parseFloat(t.valorNF.toFixed(2)),
+      parseFloat(t.pago.toFixed(2)), parseFloat(t.pagar.toFixed(2)), parseFloat(t.saldo.toFixed(2))
+    ]);
+    totFat += t.faturado; totReceb += t.recebido; totNF += t.valorNF; totPago += t.pago; totPagar += t.pagar; totSaldo += t.saldo;
+  });
+
+  rows.push([]);
+  rows.push(['TOTAL GERAL',
+    parseFloat(totFat.toFixed(2)), parseFloat(totReceb.toFixed(2)), parseFloat(totNF.toFixed(2)),
+    parseFloat(totPago.toFixed(2)), parseFloat(totPagar.toFixed(2)), parseFloat(totSaldo.toFixed(2))
+  ]);
+
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{ wch: 34 }, { wch: 16 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 12 }, { wch: 12 }];
+  ws['!merges'] = [
+    { s: { r: 0, c: 0 }, e: { r: 0, c: 6 } },
+    { s: { r: 1, c: 0 }, e: { r: 1, c: 6 } },
+  ];
+  const colunasValor = ['B','C','D','E','F','G'];
+  for (let r = 5; r <= rows.length; r++) {
+    colunasValor.forEach(col => {
+      const ref = col + r;
+      if (ws[ref]) ws[ref].z = '#,##0.00';
+    });
+  }
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'DP - ' + mesLabel.slice(0, 20));
+  XLSX.writeFile(wb, `comissoes-dp-${mesLabel.toLowerCase()}.xlsx`);
+}
+
 // ─── JUNTAR VÁRIAS PLANILHAS DP EM UMA SÓ (uma aba por representante) ───
 function atualizarStatusJuntarDP(input) {
   const n = input.files.length;
@@ -3677,6 +3751,28 @@ async function confirmarJuntarDP() {
       <button class="btn-primary" onclick="confirmarGerarDP()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         Gerar
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL EXPORTAR PLANILHA DP - TODOS -->
+<div id="modalExportarDPTodos" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:2000;align-items:center;justify-content:center">
+  <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px;width:420px;max-width:95vw">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px">
+      <div style="font-family:Syne,sans-serif;font-size:1rem;font-weight:800">Exportar Planilha DP</div>
+      <button onclick="fecharModalExportarDPTodos()" style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:1.2rem">✕</button>
+    </div>
+    <p style="font-size:0.8rem;color:var(--text3);line-height:1.5;margin-bottom:16px">Gera uma planilha com todos os representantes, uma linha por representante, no formato Valor Faturado / Recebido / Valor da NF / Pago / Pagar / Saldo.</p>
+    <div style="margin-bottom:20px">
+      <label class="suporte-label">Mês de referência</label>
+      <input type="month" id="dpTodosMes" class="suporte-input" style="color-scheme:dark">
+    </div>
+    <div style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn-ghost" onclick="fecharModalExportarDPTodos()">Cancelar</button>
+      <button class="btn-primary" onclick="confirmarExportarDPTodos()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Exportar
       </button>
     </div>
   </div>
