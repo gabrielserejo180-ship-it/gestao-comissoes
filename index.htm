@@ -109,6 +109,33 @@
     text-transform: uppercase;
   }
 
+  /* ─── DRIVE ─── */
+  .drive-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface2);
+    border: 1px solid var(--border2);
+    border-radius: 8px;
+    padding: 8px 12px;
+    color: var(--text2);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 0.78rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .drive-btn:hover { border-color: var(--accent); color: var(--text); }
+  .drive-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text3); flex-shrink: 0; }
+  .drive-dot.ok { background: var(--success); }
+  .drive-dot.ocupado { background: var(--gold); }
+  .drive-dot.erro { background: var(--danger); }
+  @media (max-width: 640px) {
+    header .header-badge { display: none; }
+    .drive-btn { padding: 8px 10px; font-size: 0.72rem; }
+  }
+  @media print { .drive-btn, #btnSuporteFlutuante { display: none !important; } }
+
   /* ─── MAIN ─── */
   main {
     max-width: 1080px;
@@ -1599,7 +1626,10 @@
         </div>
     <div class="header-title">Comissões <span>Pro</span></div>
   </div>
-  <div class="header-badge">v2.0</div>
+  <div style="display:flex;align-items:center;gap:10px">
+    <button class="drive-btn" id="driveBtn" onclick="abrirModalDrive()" title="Salvar no Google Drive"><span class="drive-dot" id="driveDot"></span><span id="driveTexto">Conectar Drive</span></button>
+    <div class="header-badge">v2.1</div>
+  </div>
 </header>
 
 <main>
@@ -1884,7 +1914,7 @@
         </div>
         <div>
           <div class="modal-name">Calculadora de Comissões</div>
-          <div class="modal-role">Sistema de Gestão — v2.0 Pro · 2026</div>
+          <div class="modal-role">Sistema de Gestão — v2.1 Pro · 2026</div>
         </div>
       </div>
       <div class="modal-divider"></div>
@@ -1899,7 +1929,7 @@
         </div>
         <div class="modal-meta-cell">
           <div class="modal-meta-label">Versão atual</div>
-          <div class="modal-meta-value">2.0 — Pro</div>
+          <div class="modal-meta-value">2.1 — Pro</div>
         </div>
       </div>
     </div>
@@ -1930,8 +1960,8 @@ function carregarPlanilhaRepasse(input) {
       if (!sheetName) { mostrarErro('⚠️ Planilha de repasses não reconhecida. Exporte pela aba Repasses primeiro.'); return; }
       const ws = wb.Sheets[sheetName];
       const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-      // Limpa estado atual
-      Object.keys(repasseState).forEach(k => delete repasseState[k]);
+      // Limpa o estado atual (com o Drive conectado, só acrescenta, para não apagar o que é de todos)
+      if (!driveCfg) Object.keys(repasseState).forEach(k => delete repasseState[k]);
       // Lê linha por linha: [Representante, Cliente, Documento, Parcela, Valor]
       let count = 0;
       rows.slice(1).forEach(row => {
@@ -1943,6 +1973,7 @@ function carregarPlanilhaRepasse(input) {
         const num = parseInt(parc.split('/')[0]);
         if (isNaN(num)) return;
         const key = repasseKey(vend, cli, doc) + '|||' + num;
+        if (!repasseState[key]) registrarMudanca(key, true);
         repasseState[key] = true;
         count++;
       });
@@ -1952,6 +1983,7 @@ function carregarPlanilhaRepasse(input) {
       document.getElementById('cardRepasse').classList.add('loaded');
       document.getElementById('cardRepasse').style.opacity = '1';
       atualizarResumoBadge();
+      if (resultadoGlobal) renderizarRepasses();
     } catch(err) {
       mostrarErro('⚠️ Erro ao ler planilha de repasses: ' + err.message);
     }
@@ -1966,6 +1998,22 @@ function identificarPlanilha(raw) {
   return null;
 }
 
+let _brutos = {};          // arquivos originais, para enviar ao Drive
+let _selecaoNova = false;  // planilhas escolhidas agora e ainda não enviadas
+
+// Lê o conteúdo de uma planilha e guarda conforme o tipo. Devolve 1, 2 ou null.
+function registrarPlanilha(nome, buffer) {
+  const wb = XLSX.read(new Uint8Array(buffer), { type: 'array', cellDates: true });
+  const raw = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
+  const tipo = identificarPlanilha(raw);
+  if (tipo === null) return null;
+  if (tipo === 1) dados1 = raw; else dados2 = raw;
+  _brutos[tipo] = { nome, buffer };
+  document.getElementById('status' + tipo + '-text').textContent = nome + (tipo === 1 ? ' — Recebimentos / Parcelas' : ' — Produtos / Comissões');
+  document.getElementById('status' + tipo).classList.add('visible');
+  return tipo;
+}
+
 function carregarArquivos(input) {
   const files = Array.from(input.files);
   if (files.length === 0) return;
@@ -1973,6 +2021,7 @@ function carregarArquivos(input) {
 
   ocultarErro();
   dados1 = null; dados2 = null;
+  _brutos = {}; _selecaoNova = true;
   document.getElementById('status1').classList.remove('visible');
   document.getElementById('status2').classList.remove('visible');
   document.getElementById('btnCalcular').disabled = true;
@@ -1983,24 +2032,11 @@ function carregarArquivos(input) {
   files.forEach(file => {
     const reader = new FileReader();
     reader.onload = function(e) {
-      const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array', cellDates: true });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const raw = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
-      const tipo = identificarPlanilha(raw);
+      const tipo = registrarPlanilha(file.name, e.target.result);
 
       if (tipo === null) {
         mostrarErro('⚠️ Não foi possível identificar o arquivo "' + file.name + '". Verifique se é uma das planilhas corretas.');
         return;
-      }
-
-      if (tipo === 1) {
-        dados1 = raw;
-        document.getElementById('status1-text').textContent = file.name + ' — Recebimentos / Parcelas';
-        document.getElementById('status1').classList.add('visible');
-      } else {
-        dados2 = raw;
-        document.getElementById('status2-text').textContent = file.name + ' — Produtos / Comissões';
-        document.getElementById('status2').classList.add('visible');
       }
 
       processados++;
@@ -2294,6 +2330,8 @@ function calcular() {
       renderizar(resultadoGlobal);
       construirFiltro(resultadoGlobal);
       document.getElementById('resultado').style.display = 'block';
+      if (document.getElementById('abaRepasses').style.display !== 'none') renderizarRepasses();
+      if (_selecaoNova) enviarBase();
     } catch(e) {
       mostrarErro('Erro ao processar: ' + e.message);
       console.error(e);
@@ -2651,9 +2689,16 @@ function trocarAba(aba) {
   if (aba === 'repasses') renderizarRepasses();
 }
 
-function toggleRepasse(vend, cli, doc, parcela, el) {
-  const key = repasseKey(vend, cli, doc) + '|||' + parcela;
+function escAttr(t) {
+  return String(t).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function toggleRepasse(el) {
+  const key = el.dataset.key;
+  const [vend, cli, doc] = key.split('|||');
   repasseState[key] = el.checked;
+  registrarMudanca(key, el.checked);
+  atualizarStatusLabel(key, el.checked);
   atualizarRepasseDoc(vend, cli, doc);
   atualizarRepasseVend(vend);
   atualizarResumoBadge();
@@ -2715,7 +2760,7 @@ function calcularRepasseTotais() {
 }
 
 function atualizarRepasseVend(vend) {
-  const el = document.getElementById('rpills-' + CSS.escape(vend));
+  const el = document.getElementById('rpills-' + vend.replace(/[^a-z0-9]/gi, '_'));
   if (!el) return;
   let total = 0, repassado = 0;
   for (const cli in resultadoGlobal[vend].clientes) {
@@ -2768,7 +2813,7 @@ function renderizarRepasses() {
           <div class="repasse-vend-nome">${vend}</div>
         </div>
         <div class="repasse-vend-right">
-          <div class="repasse-pills" id="rpills-${vend}">
+          <div class="repasse-pills" id="rpills-${vend.replace(/[^a-z0-9]/gi, '_')}">
             <span class="rpill rpill-green">Repassado: ${fmt(0)}</span>
             <span class="rpill rpill-orange">Pendente: ${fmt(dados.totalComissao)}</span>
           </div>
@@ -2808,7 +2853,7 @@ function renderizarRepasses() {
               <div class="repasse-doc-right">
                 <span class="repasse-status-label ${chk ? 'pago' : ''}" id="lbl-${safeKey}">${chk ? 'PAGO' : 'PENDENTE'}</span>
                 <label class="repasse-toggle">
-                  <input type="checkbox" ${chk} onchange="toggleRepasse('${vend}','${cli}','${compra.docBase}',${i},this);atualizarStatusLabel('${key}',this.checked)">
+                  <input type="checkbox" ${chk} id="chk-${safeKey}" data-key="${escAttr(key)}" onchange="toggleRepasse(this)">
                   <span class="repasse-slider"></span>
                 </label>
               </div>
@@ -2842,8 +2887,9 @@ function renderizarRepasses() {
     }
 
     // Atualiza pills com estado atual
-    atualizarRepasseVend(vend);
     grid.appendChild(block);
+    for (const cli in dados.clientes) dados.clientes[cli].compras.forEach(c => atualizarRepasseDoc(vend, cli, c.docBase));
+    atualizarRepasseVend(vend);
   }
 }
 
@@ -3212,7 +3258,7 @@ function exportarRepasses(periodo) {
   wsDet['!cols'] = [{ wch: 32 }, { wch: 32 }, { wch: 18 }, { wch: 10 }, { wch: 14 }];
   XLSX.utils.book_append_sheet(wb, wsDet, 'Repassados');
 
-  XLSX.writeFile(wb, `comissoes_${per.replace(/[^a-z0-9]/gi,'_')}.xlsx`);
+  salvarExcel(wb, `comissoes_${per.replace(/[^a-z0-9]/gi,'_')}.xlsx`);
   } catch(e) { alert('Erro na exportação: ' + e.message); }
 }
 
@@ -3449,7 +3495,7 @@ function exportarExcel() {
     }
   }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(detData), 'Detalhamento');
-  XLSX.writeFile(wb, 'comissoes.xlsx');
+  salvarExcel(wb, 'comissoes.xlsx');
 }
 
 // ─── PLANILHA DP (COMISSOES DP-<REPRESENTANTE>) ───
@@ -3584,7 +3630,7 @@ function gerarPlanilhaDP(vend, mesLabel, linhasAnteriores) {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'DP');
   const nomeArquivo = 'comissoes-dp-' + normalizar(vend).replace(/\s+/g, '-') + '.xlsx';
-  XLSX.writeFile(wb, nomeArquivo);
+  salvarExcel(wb, nomeArquivo);
 }
 
 // ─── EXPORTAR PLANILHA DP DE TODOS OS REPRESENTANTES (uma linha por representante) ───
@@ -3654,7 +3700,7 @@ function gerarPlanilhaDPTodos(mesLabel) {
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'DP - ' + mesLabel.slice(0, 20));
-  XLSX.writeFile(wb, `comissoes-dp-${mesLabel.toLowerCase()}.xlsx`);
+  salvarExcel(wb, `comissoes-dp-${mesLabel.toLowerCase()}.xlsx`);
 }
 
 // ─── JUNTAR VÁRIAS PLANILHAS DP EM UMA SÓ (uma aba por representante) ───
@@ -3725,9 +3771,270 @@ async function confirmarJuntarDP() {
 
   if (!wbOut.SheetNames.length) { alert('Nenhuma planilha válida encontrada nos arquivos selecionados.'); return; }
 
-  XLSX.writeFile(wbOut, 'comissoes-dp-todos.xlsx');
+  salvarExcel(wbOut, 'comissoes-dp-todos.xlsx');
   if (comErro.length) alert('Alguns arquivos não puderam ser lidos e foram ignorados: ' + comErro.join(', '));
 }
+
+// ─── GOOGLE DRIVE (via Apps Script) ───
+// O endereço e a chave ficam só no navegador de quem usa; nunca no código publicado.
+const DRIVE_CFG = 'comissoes_drive_cfg';
+const DRIVE_FILA = 'comissoes_drive_fila';
+const DRIVE_INTERVALO = 45000;
+const DRIVE_URL_OK = /^https:\/\/script\.google\.com\/(a\/macros\/[^\/]+|macros)\/s\/[\w-]+\/exec$/;
+
+function lerLocal(nome) {
+  try { return JSON.parse(localStorage.getItem(nome)); } catch (e) { return null; }
+}
+function gravarLocal(nome, valor) {
+  try { valor ? localStorage.setItem(nome, JSON.stringify(valor)) : localStorage.removeItem(nome); } catch (e) {}
+}
+
+var driveCfg = lerLocal(DRIVE_CFG);
+let driveFila = lerLocal(DRIVE_FILA) || {}; // marcações ainda não confirmadas pelo Drive
+let driveRev = '', driveBaseId = '', drivePasta = '';
+let driveOcupado = false, driveRepetir = false, driveEnviando = false, driveTimer = null;
+
+function statusDrive(tipo, texto) {
+  document.getElementById('driveDot').className = 'drive-dot ' + tipo;
+  document.getElementById('driveTexto').textContent = texto;
+}
+function horaAgora() {
+  return new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
+async function chamarDrive(acao, dados, cfg) {
+  cfg = cfg || driveCfg;
+  let resp;
+  try {
+    // Sem cabeçalho próprio: o Apps Script não responde à verificação prévia (CORS) que ele causaria
+    const http = await fetch(cfg.url, { method: 'POST', body: JSON.stringify(Object.assign({ acao, chave: cfg.chave }, dados)) });
+    resp = await http.json();
+  } catch (e) {
+    throw new Error('Sem resposta do Drive. Confira a internet e se a implantação está com acesso para "Qualquer pessoa".');
+  }
+  if (!resp.ok) throw new Error(resp.erro === 'acesso' ? 'Chave de acesso inválida. Peça um novo link de acesso.' : resp.erro);
+  return resp;
+}
+
+function paraBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let texto = '';
+  for (let i = 0; i < bytes.length; i += 32768) texto += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+  return btoa(texto);
+}
+function deBase64(texto) {
+  return Uint8Array.from(atob(texto), c => c.charCodeAt(0)).buffer;
+}
+
+function registrarMudanca(key, valor) {
+  if (!driveCfg) return;
+  driveFila[key] = valor;
+  gravarLocal(DRIVE_FILA, driveFila);
+  clearTimeout(driveTimer);
+  driveTimer = setTimeout(sincronizarDrive, 700);
+}
+
+// Envia as marcações pendentes e traz o que os outros mudaram
+async function sincronizarDrive() {
+  if (!driveCfg) return;
+  if (driveOcupado) { driveRepetir = true; return; }
+  driveOcupado = true;
+  const cfg = driveCfg;
+  const enviados = Object.assign({}, driveFila);
+  try {
+    if (Object.keys(enviados).length) statusDrive('ocupado', 'Salvando…');
+    const r = await chamarDrive('sincronizar', { rev: driveRev, mudancas: enviados });
+    if (cfg !== driveCfg) return;
+    for (const k in enviados) if (driveFila[k] === enviados[k]) delete driveFila[k];
+    gravarLocal(DRIVE_FILA, Object.keys(driveFila).length ? driveFila : null);
+    drivePasta = r.pasta || '';
+    if (r.repasses) aplicarRepassesDrive(r.repasses);
+    driveRev = r.rev;
+    if (r.base && r.base.id !== driveBaseId && !_selecaoNova) await baixarBase(r.base);
+    if (_selecaoNova && !driveEnviando) statusDrive('ocupado', 'Calcule para salvar');
+    else if (!driveEnviando) statusDrive('ok', 'Drive ' + horaAgora());
+  } catch (e) {
+    if (cfg === driveCfg) { 
+      statusDrive('erro', 'Drive: erro');
+      mostrarAvisoDrive(e.message, true);
+      if (!resultadoGlobal) mostrarErro('⚠️ ' + e.message);
+    }
+  } finally {
+    driveOcupado = false;
+    if (driveRepetir) { driveRepetir = false; sincronizarDrive(); }
+  }
+}
+
+function aplicarRepassesDrive(chaves) {
+  const novo = Object.create(null);
+  chaves.forEach(k => { novo[k] = true; });
+  for (const k in driveFila) novo[k] = driveFila[k];
+  const mudou = new Set([...Object.keys(repasseState), ...Object.keys(novo)].filter(k => !!repasseState[k] !== !!novo[k]));
+  const vendedores = new Set();
+  mudou.forEach(k => {
+    repasseState[k] = !!novo[k];
+    const chk = document.getElementById('chk-' + k.replace(/[^a-z0-9]/gi, '_'));
+    if (!chk || !resultadoGlobal) return;
+    const [vend, cli, doc] = k.split('|||');
+    chk.checked = !!novo[k];
+    atualizarStatusLabel(k, !!novo[k]);
+    atualizarRepasseDoc(vend, cli, doc);
+    vendedores.add(vend);
+  });
+  vendedores.forEach(v => { if (resultadoGlobal[v]) atualizarRepasseVend(v); });
+  atualizarResumoBadge();
+}
+
+async function baixarBase(base) {
+  statusDrive('ocupado', 'Abrindo planilhas…');
+  const arquivos = await Promise.all([0, 1].map(indice => chamarDrive('arquivo', { base: base.id, indice })));
+  if (_selecaoNova) return; // o usuário escolheu outras planilhas enquanto baixava
+  _brutos = {};
+  arquivos.forEach(a => registrarPlanilha(a.nome, deBase64(a.conteudo)));
+  if (!_brutos[1] || !_brutos[2]) throw new Error('As planilhas guardadas no Drive não foram reconhecidas.');
+  driveBaseId = base.id;
+  document.getElementById('card1').classList.add('loaded');
+  calcular();
+}
+
+async function enviarBase() {
+  if (!driveCfg || driveEnviando || !_brutos[1] || !_brutos[2]) return;
+  driveEnviando = true;
+  const lote = _brutos;
+  statusDrive('ocupado', 'Salvando planilhas…');
+  try {
+    const r = await chamarDrive('salvarBase', { arquivos: [lote[1], lote[2]].map(a => ({ nome: a.nome, conteudo: paraBase64(a.buffer) })) });
+    driveBaseId = r.base.id;
+    if (_brutos === lote) _selecaoNova = false;
+    statusDrive('ok', 'Drive ' + horaAgora());
+  } catch (e) {
+    statusDrive('erro', 'Planilhas não salvas');
+    mostrarErro('⚠️ As planilhas não foram salvas no Drive: ' + e.message + ' Clique em Calcular Comissões para tentar de novo.');
+  } finally {
+    driveEnviando = false;
+  }
+}
+
+// Baixa o Excel e, com o Drive conectado, guarda uma cópia em "Exportados"
+function salvarExcel(wb, nome) {
+  XLSX.writeFile(wb, nome);
+  if (!driveCfg) return;
+  const conteudo = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+  statusDrive('ocupado', 'Salvando cópia…');
+  chamarDrive('exportar', { nome, conteudo })
+    .then(() => statusDrive('ok', 'Cópia no Drive ' + horaAgora()))
+    .catch(e => { statusDrive('erro', 'Cópia não salva'); mostrarErro('⚠️ O arquivo foi baixado, mas a cópia no Drive falhou: ' + e.message); });
+}
+
+// ─── Janela de conexão ───
+function mostrarAvisoDrive(texto, erro) {
+  const el = document.getElementById('driveAviso');
+  el.textContent = texto || '';
+  el.style.display = texto ? 'block' : 'none';
+  el.style.color = erro ? '#fca5a5' : '#6ee7b7';
+}
+function abrirModalDrive() {
+  const ligado = !!driveCfg;
+  document.getElementById('driveForm').style.display = ligado ? 'none' : 'block';
+  document.getElementById('driveLigado').style.display = ligado ? 'block' : 'none';
+  const pasta = document.getElementById('drivePasta');
+  pasta.style.display = /^https:\/\/drive\.google\.com\//.test(drivePasta) ? 'inline-flex' : 'none';
+  if (pasta.style.display !== 'none') pasta.href = drivePasta;
+  document.getElementById('modalDrive').style.display = 'flex';
+}
+function fecharModalDrive() {
+  document.getElementById('modalDrive').style.display = 'none';
+  document.getElementById('driveLink').style.display = 'none';
+}
+
+async function conectarDrive(cfg) {
+  if (!DRIVE_URL_OK.test(cfg.url) || !/^\w{16,}$/.test(cfg.chave)) throw new Error('Confira o endereço (termina em /exec) e a chave de acesso.');
+  await chamarDrive('sincronizar', {}, cfg);
+  // Leva para o Drive o que já estava marcado nesta tela
+  driveFila = {};
+  for (const k in repasseState) if (repasseState[k]) driveFila[k] = true;
+  driveCfg = cfg;
+  driveRev = ''; driveBaseId = '';
+  gravarLocal(DRIVE_CFG, cfg);
+  gravarLocal(DRIVE_FILA, driveFila);
+  if (_selecaoNova && resultadoGlobal) await enviarBase();
+  await sincronizarDrive();
+}
+
+async function conectarPeloFormulario() {
+  const btn = document.getElementById('btnConectarDrive');
+  btn.disabled = true;
+  mostrarAvisoDrive('Conectando…');
+  try {
+    await conectarDrive({ url: document.getElementById('driveUrl').value.trim(), chave: document.getElementById('driveChave').value.trim() });
+    if (document.getElementById('driveDot').classList.contains('ok')) mostrarAvisoDrive('Conectado.');
+    abrirModalDrive();
+  } catch (e) {
+    mostrarAvisoDrive(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function desconectarDrive() {
+  const pendentes = Object.keys(driveFila).length;
+  if (pendentes && !confirm(pendentes + ' marcação(ões) ainda não foram salvas no Drive e serão perdidas. Desconectar mesmo assim?')) return;
+  driveCfg = null; driveFila = {}; driveRev = ''; driveBaseId = ''; drivePasta = '';
+  gravarLocal(DRIVE_CFG, null);
+  gravarLocal(DRIVE_FILA, null);
+  statusDrive('', 'Conectar Drive');
+  mostrarAvisoDrive('');
+  abrirModalDrive();
+}
+
+function copiarLinkAcesso() {
+  const codigo = btoa(JSON.stringify(driveCfg)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const link = location.href.split('#')[0] + '#acesso=' + codigo;
+  const campo = document.getElementById('driveLink');
+  campo.value = link;
+  campo.style.display = 'block';
+  campo.select();
+  if (!navigator.clipboard) { mostrarAvisoDrive('Copie o link abaixo.'); return; }
+  navigator.clipboard.writeText(link)
+    .then(() => mostrarAvisoDrive('Link copiado. Quem abrir já entra com tudo carregado.'))
+    .catch(() => mostrarAvisoDrive('Copie o link abaixo.'));
+}
+
+async function abrirLinkDeAcesso() {
+  const m = location.hash.match(/^#acesso=([\w-]+)$/);
+  if (!m) return false;
+  history.replaceState(null, '', location.pathname + location.search);
+  let cfg;
+  try { cfg = JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch (e) { mostrarErro('⚠️ Link de acesso incompleto. Peça para enviarem de novo.'); return false; }
+  cfg = { url: String(cfg.url), chave: String(cfg.chave) };
+  if (driveCfg && driveCfg.url === cfg.url && driveCfg.chave === cfg.chave) return false;
+  if (driveCfg && driveCfg.url !== cfg.url && !confirm('Este navegador já está conectado a outro Drive. Trocar pela conexão deste link?')) return false;
+  statusDrive('ocupado', 'Conectando…');
+  try {
+    // Mesma pasta com chave nova: preserva marcações que ainda não tinham sido enviadas
+    if (driveCfg && driveCfg.url === cfg.url) {
+      if (!DRIVE_URL_OK.test(cfg.url)) throw new Error('Endereço inválido.');
+      driveCfg = cfg;
+      gravarLocal(DRIVE_CFG, cfg);
+      return false;
+    }
+    await conectarDrive(cfg);
+  } catch (e) {
+    statusDrive('erro', 'Drive: erro');
+    mostrarErro('⚠️ Não foi possível conectar: ' + e.message);
+  }
+  return true;
+}
+
+(async function iniciarDrive() {
+  if (!(await abrirLinkDeAcesso()) && driveCfg) {
+    statusDrive('ocupado', 'Conectando…');
+    await sincronizarDrive();
+  }
+  setInterval(() => { if (!document.hidden) sincronizarDrive(); }, DRIVE_INTERVALO);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sincronizarDrive(); });
+  window.addEventListener('hashchange', async () => { if (location.hash.startsWith('#acesso=') && !(await abrirLinkDeAcesso())) sincronizarDrive(); });
+})();
 </script>
 
 <!-- MODAL GERAR PLANILHA DP -->
@@ -3826,6 +4133,39 @@ async function confirmarJuntarDP() {
         Gerar Relatório
       </button>
     </div>
+  </div>
+</div>
+
+<!-- MODAL GOOGLE DRIVE -->
+<div id="modalDrive" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:2000;align-items:center;justify-content:center">
+  <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px;width:460px;max-width:95vw;max-height:90vh;overflow-y:auto">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+      <div style="font-family:Syne,sans-serif;font-size:1rem;font-weight:800">Google Drive</div>
+      <button onclick="fecharModalDrive()" aria-label="Fechar" style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:1.2rem">✕</button>
+    </div>
+    <div id="driveForm">
+      <p style="font-size:0.82rem;color:var(--text2);line-height:1.6;margin-bottom:16px">Se você recebeu um link de acesso, é só abrir o link. Para conectar pela primeira vez, informe os dados do Apps Script.</p>
+      <div class="suporte-campo">
+        <label class="suporte-label" for="driveUrl">Endereço do app da Web</label>
+        <input type="url" id="driveUrl" class="suporte-input" placeholder="https://script.google.com/macros/s/.../exec">
+      </div>
+      <div class="suporte-campo">
+        <label class="suporte-label" for="driveChave">Chave de acesso</label>
+        <input type="text" id="driveChave" class="suporte-input" autocomplete="off" spellcheck="false">
+      </div>
+      <button class="btn-primary" id="btnConectarDrive" onclick="conectarPeloFormulario()" style="width:100%">Conectar</button>
+    </div>
+    <div id="driveLigado" style="display:none">
+      <p style="font-size:0.82rem;color:var(--text2);line-height:1.6;margin-bottom:16px">Planilhas, repasses marcados e arquivos exportados são salvos no Drive. Envie o link de acesso só para quem pode ver e marcar as comissões.</p>
+      <button class="btn-primary" onclick="copiarLinkAcesso()" style="width:100%;margin-bottom:12px">Copiar link de acesso</button>
+      <input type="text" id="driveLink" class="suporte-input" aria-label="Link de acesso" readonly onclick="this.select()" style="display:none;margin-bottom:12px">
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <a class="btn-ghost" id="drivePasta" target="_blank" rel="noopener" style="text-decoration:none">Abrir pasta</a>
+        <button class="btn-ghost" onclick="sincronizarDrive()">Sincronizar agora</button>
+        <button class="btn-ghost" onclick="desconectarDrive()">Desconectar</button>
+      </div>
+    </div>
+    <div id="driveAviso" role="status" style="display:none;margin-top:16px;font-size:0.82rem;line-height:1.5"></div>
   </div>
 </div>
 
