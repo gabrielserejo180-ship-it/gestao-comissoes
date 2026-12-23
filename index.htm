@@ -109,6 +109,13 @@
     text-transform: uppercase;
   }
 
+  /* ─── ANTIGOS ─── */
+  .antigo-linha { display: grid; grid-template-columns: 20px 1fr; gap: 2px 10px; align-items: center; padding: 9px 8px; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 0.82rem; color: var(--text); }
+  .antigo-linha:hover { background: var(--surface2); }
+  .antigo-linha input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .antigo-linha small { grid-column: 2; color: var(--text2); font-size: 0.74rem; }
+  .tag-antigo { font-size: 0.66rem; font-weight: 600; color: var(--gold); background: var(--gold-dim); border-radius: 5px; padding: 2px 7px; margin-left: 8px; white-space: nowrap; }
+
   /* ─── DRIVE ─── */
   .drive-btn {
     display: flex;
@@ -1628,7 +1635,7 @@
   </div>
   <div style="display:flex;align-items:center;gap:10px">
     <button class="drive-btn" id="driveBtn" onclick="abrirModalDrive()" title="Salvar no Google Drive"><span class="drive-dot" id="driveDot"></span><span id="driveTexto">Conectar Drive</span></button>
-    <div class="header-badge">v2.3</div>
+    <div class="header-badge">v2.4</div>
   </div>
 </header>
 
@@ -1688,6 +1695,19 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <div class="upload-card" style="cursor:default;padding:24px 28px;margin-bottom:20px">
+    <div class="upload-inner" style="z-index:3;flex-wrap:wrap;gap:16px">
+      <div class="upload-text-group" style="min-width:220px">
+        <div class="upload-heading">Representantes antigos</div>
+        <div class="upload-sub">Quem saiu, mas ainda recebe conforme os clientes pagam. Aceita o arquivo de vendas e o de recebimentos deles.</div>
+        <div class="upload-sub" id="antigosStatus" role="status" style="margin-top:8px;color:var(--gold)">Nenhum representante antigo salvo.</div>
+      </div>
+      <button class="btn-ghost" onclick="document.getElementById('fileAntigos').click()">Selecionar arquivo</button>
+      <button class="btn-ghost" onclick="abrirModalAntigos()">Ver lista</button>
+    </div>
+    <input type="file" id="fileAntigos" accept=".csv,.xlsx,.xls" multiple style="display:none" onchange="carregarArquivoAntigos(this)">
   </div>
 
   <div class="erro-box" id="erroBox"></div>
@@ -1914,7 +1934,7 @@
         </div>
         <div>
           <div class="modal-name">Calculadora de Comissões</div>
-          <div class="modal-role">Sistema de Gestão — v2.3 Pro · 2026</div>
+          <div class="modal-role">Sistema de Gestão — v2.4 Pro · 2026</div>
         </div>
       </div>
       <div class="modal-divider"></div>
@@ -1929,7 +1949,7 @@
         </div>
         <div class="modal-meta-cell">
           <div class="modal-meta-label">Versão atual</div>
-          <div class="modal-meta-value">2.3 — Pro</div>
+          <div class="modal-meta-value">2.4 — Pro</div>
         </div>
       </div>
     </div>
@@ -1995,7 +2015,16 @@ function carregarPlanilhaRepasse(input) {
   reader.readAsArrayBuffer(file);
 }
 
+// Relatório de comissões em tabela: uma linha por produto, com o representante em coluna
+function colunasTabela(l) {
+  const h = l.map(c => normalizar(c));
+  const acha = re => h.findIndex(c => re.test(c));
+  const c = { rep: acha(/^(funcionario|vendedor|representante)/), cli: acha(/^(pessoa|cliente)/), doc: acha(/^(doc|nota|nf)/), valor: acha(/valor.*comiss/), data: acha(/^data|emissao/), prod: acha(/^(produto|descri)/) };
+  return c.rep >= 0 && c.cli >= 0 && c.doc >= 0 && c.valor >= 0 ? c : null;
+}
+
 function identificarPlanilha(raw) {
+  if (raw.slice(0, 15).some(colunasTabela)) return 2;
   const amostra = raw.slice(0, 15).map(r => r.join(' ')).join(' ').toLowerCase();
   if (/funcion[aá]rio\s*:|vendedor\s*:/.test(amostra)) return 2;
   if (amostra.includes('pessoa') && (amostra.includes('documento') || amostra.includes('parcela'))) return 1;
@@ -2007,32 +2036,54 @@ let _selecaoNova = false;  // planilhas escolhidas agora e ainda não enviadas
 let _calculado = null;     // planilhas que já passaram pelo cálculo sem erro
 
 // CSV é lido à parte, como texto, para manter datas dd/mm/aaaa e valores 1.234,56 como estão no arquivo
-function lerCSV(buffer) {
-  let texto;
-  try { texto = new TextDecoder('utf-8', { fatal: true }).decode(buffer); }
-  catch (e) { texto = new TextDecoder('windows-1252').decode(buffer); }
-  let sep = null;
-  texto = texto.replace(/^sep=(.)\r?\n/i, (_, c) => { sep = c; return ''; });
-  if (!sep) {
-    const amostra = texto.slice(0, 20000).replace(/"[^"]*"/g, '');
+function codificacaoCSV(buffer) {
+  try { new TextDecoder('utf-8', { fatal: true }).decode(buffer, { stream: true }); return 'utf-8'; }
+  catch (e) { return 'windows-1252'; }
+}
+
+function leitorCSV(onLinha) {
+  let sep = null, linha = [], campo = '', aspas = false, fechou = false;
+  function detectar(t) {
+    const m = t.match(/^sep=(.)\r?\n/i);
+    if (m) { sep = m[1]; return t.slice(m[0].length); }
+    const amostra = t.slice(0, 20000).replace(/"[^"]*"/g, '');
     const conta = c => amostra.split(c).length;
     // Vírgula só vale como separador se não houver ponto e vírgula nem tabulação, pois também aparece nos valores
     sep = conta(';') > 1 && conta(';') >= conta('\t') ? ';' : conta('\t') > 1 ? '\t' : ',';
+    return t;
   }
-  const linhas = [];
-  let linha = [], campo = '', aspas = false;
-  for (let i = 0; i < texto.length; i++) {
-    const c = texto[i];
-    if (aspas) {
-      if (c !== '"') campo += c;
-      else if (texto[i + 1] === '"') { campo += '"'; i++; }
-      else aspas = false;
-    } else if (c === '"' && campo.trim() === '') { aspas = true; campo = ''; }
-    else if (c === sep) { linha.push(campo); campo = ''; }
-    else if (c === '\n') { linha.push(campo); linhas.push(linha); linha = []; campo = ''; }
-    else if (c !== '\r') campo += c;
-  }
-  if (campo || linha.length) { linha.push(campo); linhas.push(linha); }
+  return {
+    texto(t) {
+      if (sep === null) t = detectar(t);
+      for (let i = 0; i < t.length; i++) {
+        const c = t[i];
+        if (aspas) {
+          if (fechou) {
+            fechou = false;
+            if (c === '"') { campo += '"'; continue; }
+            aspas = false; // e segue, tratando este caractere fora das aspas
+          } else if (c === '"') { fechou = true; continue; }
+          else {
+            const f = t.indexOf('"', i);
+            campo += f < 0 ? t.slice(i) : t.slice(i, f);
+            i = f < 0 ? t.length : f - 1;
+            continue;
+          }
+        }
+        if (c === '"' && campo.trim() === '') { aspas = true; campo = ''; }
+        else if (c === sep) { linha.push(campo); campo = ''; }
+        else if (c === '\n') { linha.push(campo); campo = ''; const l = linha; linha = []; onLinha(l); }
+        else if (c !== '\r') campo += c;
+      }
+    },
+    fim() { if (campo || linha.length) { linha.push(campo); onLinha(linha); } }
+  };
+}
+
+function lerCSV(buffer) {
+  const linhas = [], leitor = leitorCSV(l => linhas.push(l));
+  leitor.texto(new TextDecoder(codificacaoCSV(buffer)).decode(buffer));
+  leitor.fim();
   return linhas;
 }
 
@@ -2057,6 +2108,7 @@ function registrarPlanilha(nome, buffer) {
 function carregarArquivos(input) {
   const files = Array.from(input.files);
   if (files.length === 0) return;
+  if (files.some(f => f.size > 40 * 1024 * 1024)) { mostrarErro('⚠️ Arquivo muito grande para as planilhas do mês. Se for o histórico de vendas, use "Representantes antigos".'); return; }
   if (files.length > 2) { mostrarErro('⚠️ Selecione apenas as duas planilhas.'); return; }
 
   ocultarErro();
@@ -2189,7 +2241,7 @@ function parsePlanilha1(rows) {
 
     const clienteNorm = normalizar(clienteNome);
     if (!result[clienteNorm]) result[clienteNorm] = { nome: clienteNome, docs: {} };
-    if (!result[clienteNorm].docs[docBase]) result[clienteNorm].docs[docBase] = { maxParcela: 0, pagas: 0, emissoes: [], valorFaturado: 0, valorRecebido: 0 };
+    if (!result[clienteNorm].docs[docBase]) result[clienteNorm].docs[docBase] = { maxParcela: 0, pagas: 0, emissoes: [], valorFaturado: 0, valorRecebido: 0, parcelas: {} };
 
     const entry = result[clienteNorm].docs[docBase];
     if (numParcela > entry.maxParcela) entry.maxParcela = numParcela;
@@ -2204,6 +2256,8 @@ function parsePlanilha1(rows) {
     const emissao = colEmissao >= 0 ? String(row[colEmissao] || '').trim() : '';
     const venc = colVenc >= 0 ? String(row[colVenc] || '').trim() : '';
     if (emissao && venc) entry.emissoes.push({ emissao, venc, parcNum: numParcela });
+    const parc = entry.parcelas[numParcela] || (entry.parcelas[numParcela] = [valorParcela, 0, _toDateStr(row[colEmissao]), _toDateStr(row[colVenc])]);
+    parc[1] += receb;
   }
 
 
@@ -2220,6 +2274,18 @@ function parsePlanilha1(rows) {
 
 function parsePlanilha2(rows) {
   const result = {};
+  const iCab = rows.slice(0, 15).findIndex(colunasTabela);
+  if (iCab >= 0) {
+    const c = colunasTabela(rows[iCab]);
+    rows.slice(iCab + 1).forEach(l => {
+      const rep = String(l[c.rep] || '').trim(), nome = String(l[c.cli] || '').trim(), doc = String(l[c.doc] || '').trim();
+      if (!rep || !nome || !/\d/.test(doc) || /^total/i.test(rep)) return;
+      const clis = result[rep] || (result[rep] = {}), cn = normalizar(nome);
+      const cli = clis[cn] || (clis[cn] = { nome, docs: {} });
+      (cli.docs[doc] || (cli.docs[doc] = [])).push({ produto: c.prod >= 0 ? String(l[c.prod] || '').trim() : '', valorComissao: parseNum(l[c.valor]) });
+    });
+    return result;
+  }
   let vendedorAtual = null, clienteAtual = null, clienteAtualNorm = null;
   let colDoc = -1, colProduto = -1, colComissao = -1;
 
@@ -2367,13 +2433,15 @@ function calcular() {
   btn.textContent = 'Calculando…';
   setTimeout(() => {
     try {
-      const p1 = parsePlanilha1(dados1);
-      const p2 = parsePlanilha2(dados2);
-      const clientesP1 = Object.keys(p1).length;
-      const vendedoresP2 = Object.keys(p2).length;
-      if (clientesP1 === 0) { mostrarErro('Planilha 1 não reconhecida: nenhum cliente encontrado.'); return; }
-      if (vendedoresP2 === 0) { mostrarErro('Planilha 2 não reconhecida: nenhum funcionário encontrado.'); return; }
-      resultadoGlobal = cruzar(p1, p2);
+      const p1 = dados1 ? parsePlanilha1(dados1) : {};
+      const p2 = dados2 ? parsePlanilha2(dados2) : {};
+      if (dados1 && !Object.keys(p1).length) { mostrarErro('Planilha 1 não reconhecida: nenhum cliente encontrado.'); return; }
+      if (dados2 && !Object.keys(p2).length) { mostrarErro('Planilha 2 não reconhecida: nenhum funcionário encontrado.'); return; }
+      resultadoGlobal = dados1 && dados2 ? cruzar(p1, p2) : {};
+      if (atualizarPagamentosAntigos(p1) && _selecaoNova) { antigosPendente = true; salvarAntigos(); }
+      juntarAntigos(resultadoGlobal);
+      statusAntigos();
+      if (!Object.keys(resultadoGlobal).length) return;
       renderizar(resultadoGlobal);
       construirFiltro(resultadoGlobal);
       document.getElementById('resultado').style.display = 'block';
@@ -2384,7 +2452,7 @@ function calcular() {
       mostrarErro('Erro ao processar: ' + e.message);
       console.error(e);
     } finally {
-      btn.disabled = false;
+      btn.disabled = !(dados1 && dados2);
       btn.textContent = 'Calcular Comissões';
     }
   }, 30);
@@ -2807,7 +2875,7 @@ function calcularRepasseTotais() {
   return { totalComissao, totalRepassado, pendente: totalComissao - totalRepassado };
 }
 
-function atualizarRepasseVend(vend) {
+function atualizarRepasseVend(vend, soCartao) {
   const el = document.getElementById('rpills-' + vend.replace(/[^a-z0-9]/gi, '_'));
   if (!el) return;
   let total = 0, repassado = 0;
@@ -2824,6 +2892,7 @@ function atualizarRepasseVend(vend) {
     <span class="rpill rpill-green">Repassado: ${fmt(repassado)}</span>
     <span class="rpill ${pendente > 0 ? 'rpill-orange' : 'rpill-gray'}">Pendente: ${fmt(pendente)}</span>
   `;
+  if (soCartao) return;
   // atualiza barra de resumo geral
   const t = calcularRepasseTotais();
   const bar = document.getElementById('repasseResumoBar');
@@ -2858,7 +2927,7 @@ function renderizarRepasses() {
       <div class="repasse-vend-header" onclick="toggleRepasseVend('${safeId}')">
         <div class="repasse-vend-left">
           <div class="vendedor-avatar" style="width:36px;height:36px;font-size:0.75rem;border-radius:10px">${getInitials(vend)}</div>
-          <div class="repasse-vend-nome">${vend}</div>
+          <div class="repasse-vend-nome">${vend}${dados.antigo ? '<span class="tag-antigo">Antigo</span>' : ''}</div>
         </div>
         <div class="repasse-vend-right">
           <div class="repasse-pills" id="rpills-${vend.replace(/[^a-z0-9]/gi, '_')}">
@@ -2873,6 +2942,8 @@ function renderizarRepasses() {
 
     const body = block.querySelector('#' + safeId);
 
+    body._montar = () => {
+    body._montar = () => {};
     for (const cli in dados.clientes) {
       const cliData = dados.clientes[cli];
       const cliBlock = document.createElement('div');
@@ -2933,11 +3004,12 @@ function renderizarRepasses() {
       `;
       body.appendChild(cliBlock);
     }
+    for (const cli in dados.clientes) dados.clientes[cli].compras.forEach(c => atualizarRepasseDoc(vend, cli, c.docBase));
+    };
 
     // Atualiza pills com estado atual
     grid.appendChild(block);
-    for (const cli in dados.clientes) dados.clientes[cli].compras.forEach(c => atualizarRepasseDoc(vend, cli, c.docBase));
-    atualizarRepasseVend(vend);
+    atualizarRepasseVend(vend, true);
   }
 }
 
@@ -3027,6 +3099,7 @@ function atualizarContadorRepasse() {
 
 function toggleRepasseVend(id) {
   const body = document.getElementById(id);
+  if (!body.children.length) { body.classList.add('open'); body._montar(); return; }
   body.classList.toggle('open');
 }
 
@@ -3335,7 +3408,7 @@ function renderizar(resultado) {
       <div class="vendedor-left">
         <div class="vendedor-avatar">${getInitials(vend)}</div>
         <div class="vendedor-info">
-          <div class="vendedor-nome">${vend}</div>
+          <div class="vendedor-nome">${vend}${dados.antigo ? '<span class="tag-antigo">Antigo</span>' : ''}</div>
           <div class="vendedor-meta">${numClientes} cliente${numClientes !== 1 ? 's' : ''} · ${numCompras} compra${numCompras !== 1 ? 's' : ''}</div>
         </div>
       </div>
@@ -3351,7 +3424,7 @@ function renderizar(resultado) {
     cardEl.onclick = () => {
       const isActive = item.classList.contains('active');
       document.querySelectorAll('.vendedor-item').forEach(i => i.classList.remove('active'));
-      if (!isActive) item.classList.add('active');
+      if (!isActive) { item._montar(); item.classList.add('active'); }
     };
 
     const detalheEl = document.createElement('div');
@@ -3381,6 +3454,9 @@ function renderizar(resultado) {
 
     const clientesLista = detalheEl.querySelector(`#clientes-${idx}`);
 
+    // As compras só entram na página quando o representante é aberto
+    item._montar = () => {
+    item._montar = () => {};
     for (const cliente in dados.clientes) {
       const cli = dados.clientes[cliente];
       const numC = cli.compras.length;
@@ -3462,6 +3538,7 @@ function renderizar(resultado) {
 
       clientesLista.appendChild(clienteDiv);
     }
+    };
   });
 }
 
@@ -3519,7 +3596,7 @@ function ocultarErro() {
 function imprimir() {
   const itens = document.querySelectorAll('.vendedor-item');
   const estadoAntes = Array.from(itens).map(i => i.classList.contains('active'));
-  itens.forEach(i => i.classList.add('active'));
+  itens.forEach(i => { if (i.style.display !== 'none') i._montar(); i.classList.add('active'); });
   document.querySelectorAll('.cliente-body').forEach(b => b.classList.add('open'));
   window.print();
   itens.forEach((i, idx) => { if (!estadoAntes[idx]) i.classList.remove('active'); });
@@ -3823,6 +3900,302 @@ async function confirmarJuntarDP() {
   if (comErro.length) alert('Alguns arquivos não puderam ser lidos e foram ignorados: ' + comErro.join(', '));
 }
 
+// ─── REPRESENTANTES ANTIGOS ───
+// antigos.reps: { representante: { cliente: { documento: [data da venda, comissão] } } }
+// antigos.pag:  { "cliente normalizado|||documento": { parcela: [valor, recebido, emissão, vencimento] } }
+let antigos = { v: 1, reps: {}, pag: {} };
+let antigosArquivo = null;    // resumo do arquivo aberto na janela, antes de salvar
+let antigosPendente = false;  // há mudança ainda não gravada no Drive
+let antigosSalvando = false, driveAntigosId = '';
+
+function chavePag(cli, doc) { return normalizar(cli) + '|||' + doc; }
+function dataNum(t) { const m = String(t).match(/^(\d{2})\/(\d{2})\/(\d{4})/); return m ? +(m[3] + m[2] + m[1]) : 0; }
+
+// Soma as linhas de produto em um valor por documento
+function resumidor(cabecalho) {
+  const c = colunasTabela(cabecalho), reps = {};
+  return {
+    reps,
+    linha(l) {
+      const rep = String(l[c.rep] || '').trim(), cli = String(l[c.cli] || '').trim(), doc = String(l[c.doc] || '').trim();
+      if (!rep || !cli || !/\d/.test(doc) || /^total/i.test(rep)) return;
+      const clis = reps[rep] || (reps[rep] = {});
+      const docs = clis[cli] || (clis[cli] = {});
+      const d = docs[doc] || (docs[doc] = [c.data >= 0 ? _toDateStr(l[c.data]) : '', 0]);
+      d[1] += parseNum(l[c.valor]);
+    }
+  };
+}
+
+function resumoRep(clis) {
+  let docs = 0, valor = 0, ultima = '';
+  for (const c in clis) for (const d in clis[c]) {
+    const [data, v] = clis[c][d];
+    docs++; valor += v;
+    if (dataNum(data) > dataNum(ultima)) ultima = data;
+  }
+  return { docs, valor, ultima };
+}
+
+function mesclarAntigos(base, novo) {
+  for (const r in novo.reps) for (const c in novo.reps[r]) {
+    const clis = base.reps[r] || (base.reps[r] = {});
+    Object.assign(clis[c] || (clis[c] = {}), novo.reps[r][c]);
+  }
+  for (const k in novo.pag) mesclarParcelas(base.pag, k, novo.pag[k]);
+  return base;
+}
+
+// Um pagamento já registrado nunca é apagado por um relatório que não o traz
+function mesclarParcelas(pag, chave, parcelas) {
+  const atual = pag[chave] || (pag[chave] = {});
+  let mudou = false;
+  for (const n in parcelas) {
+    if (atual[n] && atual[n][1] >= parcelas[n][1]) continue;
+    atual[n] = parcelas[n];
+    mudou = true;
+  }
+  return mudou;
+}
+
+function indiceDocsAntigos() {
+  const idx = new Map();
+  for (const r in antigos.reps) for (const c in antigos.reps[r]) for (const d in antigos.reps[r][c]) {
+    const n = normalizar(c);
+    if (!idx.has(d)) idx.set(d, new Set());
+    idx.get(d).add(n);
+  }
+  return idx;
+}
+
+// Aproveita qualquer relatório de recebimentos para atualizar as parcelas dos antigos
+function atualizarPagamentosAntigos(p1) {
+  const idx = indiceDocsAntigos();
+  if (!idx.size) return 0;
+  let n = 0;
+  for (const cli in p1) for (const doc in p1[cli].docs) {
+    for (const alvo of idx.get(doc) || []) {
+      const igual = alvo === cli || (Math.min(alvo.length, cli.length) >= 6 && (alvo.startsWith(cli) || cli.startsWith(alvo)));
+      if (igual && mesclarParcelas(antigos.pag, alvo + '|||' + doc, p1[cli].docs[doc].parcelas)) n++;
+    }
+  }
+  return n;
+}
+
+// Soma os antigos ao resultado. Documentos sem recebimento informado ficam de fora, para não parecerem zerados.
+function juntarAntigos(resultado) {
+  const p1 = {}, p2 = {}, jaTem = {};
+  for (const r in antigos.reps) if (resultado[r]) {
+    jaTem[r] = new Set(Object.values(resultado[r].clientes).flatMap(x => x.compras.map(k => k.docBase)));
+  }
+  for (const r in antigos.reps) for (const c in antigos.reps[r]) for (const d in antigos.reps[r][c]) {
+    const parc = antigos.pag[chavePag(c, d)];
+    if (!parc) continue;
+    const cn = normalizar(c);
+    if (jaTem[r] && jaTem[r].has(d)) continue; // já veio nas planilhas do mês
+    const cli = p1[cn] || (p1[cn] = { nome: c, docs: {} });
+    if (!cli.docs[d]) {
+      const e = { maxParcela: 0, pagas: 0, emissoes: [], valorFaturado: 0, valorRecebido: 0 };
+      for (const n in parc) {
+        const [valor, receb, emissao, venc] = parc[n];
+        e.maxParcela = Math.max(e.maxParcela, +n);
+        if (receb > 0) e.pagas++;
+        e.valorFaturado += valor; e.valorRecebido += receb;
+        if (emissao && venc) e.emissoes.push({ emissao, venc, parcNum: +n });
+      }
+      e.aVista = e.maxParcela <= 1 && e.emissoes.length > 0 && e.emissoes[0].emissao === e.emissoes[0].venc;
+      cli.docs[d] = e;
+    }
+    const v = p2[r] || (p2[r] = {});
+    const vc = v[cn] || (v[cn] = { nome: c, docs: {} });
+    vc.docs[d] = [{ produto: 'Comissão da venda de ' + antigos.reps[r][c][d][0], valorComissao: antigos.reps[r][c][d][1] }];
+  }
+  const extra = cruzar(p1, p2);
+  for (const r in extra) {
+    if (!resultado[r]) { resultado[r] = extra[r]; resultado[r].antigo = true; continue; }
+    for (const c in extra[r].clientes) {
+      const novo = extra[r].clientes[c], ja = resultado[r].clientes[c];
+      if (!ja) resultado[r].clientes[c] = novo;
+      else { ja.compras.push(...novo.compras); ja.totalComissao += novo.totalComissao; }
+    }
+    resultado[r].totalComissao += extra[r].totalComissao;
+  }
+}
+
+function statusAntigos(extra) {
+  const nomes = Object.keys(antigos.reps);
+  const el = document.getElementById('antigosStatus');
+  if (!nomes.length) { el.textContent = extra || 'Nenhum representante antigo salvo.'; return; }
+  let docs = 0, sem = 0;
+  for (const r of nomes) for (const c in antigos.reps[r]) for (const d in antigos.reps[r][c]) { docs++; if (!antigos.pag[chavePag(c, d)]) sem++; }
+  el.textContent = nomes.length + ' representantes, ' + docs.toLocaleString('pt-BR') + ' notas'
+    + (sem ? ' (' + sem.toLocaleString('pt-BR') + ' sem recebimento informado)' : '')
+    + (antigosPendente ? (driveCfg ? ' — salvando…' : ' — conecte o Drive para não perder') : ' — salvo') + (extra ? '. ' + extra : '');
+}
+
+// Lê em partes para o arquivo grande não travar a página
+async function percorrerArquivo(file, onLinha, onProgresso) {
+  if (!/\.csv$/i.test(file.name)) { lerLinhas(file.name, await file.arrayBuffer()).forEach(onLinha); return; }
+  const PARTE = 4 * 1024 * 1024;
+  let leitor, dec;
+  for (let i = 0; i < file.size; i += PARTE) {
+    const buf = await file.slice(i, i + PARTE).arrayBuffer();
+    if (!leitor) { dec = new TextDecoder(codificacaoCSV(buf)); leitor = leitorCSV(onLinha); }
+    leitor.texto(dec.decode(buf, { stream: true }));
+    onProgresso(Math.min(100, Math.round((i + PARTE) / file.size * 100)));
+    await new Promise(r => setTimeout(r));
+  }
+  if (leitor) leitor.fim();
+}
+
+async function carregarArquivoAntigos(input) {
+  const files = Array.from(input.files);
+  input.value = '';
+  if (!files.length) return;
+  ocultarErro();
+  const el = document.getElementById('antigosStatus');
+  let vendas = null, atualizadas = 0, leuPag = false;
+  try {
+    for (const file of files) {
+      let tipo = 0, resumo = null, inicio = [], linhasPag = [], colDoc = -1;
+      const idx = indiceDocsAntigos();
+      await percorrerArquivo(file, l => {
+        if (tipo === 2) return resumo.linha(l);
+        if (tipo === 1) {
+          const m = String(l[colDoc] || '').trim().match(/^(.+?)\s*-\s*0*(\d+)$/);
+          if (m && idx.has(m[1].trim())) linhasPag.push(l);
+          return;
+        }
+        inicio.push(l);
+        const t = l.join('|').toLowerCase();
+        if (colunasTabela(l)) { tipo = 2; resumo = resumidor(l); }
+        else if (t.includes('documento') && (t.includes('pessoa') || t.includes('receb'))) { tipo = 1; colDoc = l.findIndex(c => /documento/i.test(c)); linhasPag.push(l); }
+        else if (inicio.length > 60) throw new Error('formato não reconhecido em "' + file.name + '".');
+      }, p => { el.textContent = 'Lendo ' + file.name + ': ' + p + '%'; });
+      if (!tipo) throw new Error('formato não reconhecido em "' + file.name + '".');
+      if (tipo === 2) vendas = mesclarAntigos({ reps: vendas || {}, pag: {} }, { reps: resumo.reps, pag: {} }).reps;
+      else {
+        if (!idx.size) throw new Error('selecione primeiro as vendas dos antigos; o relatório de recebimentos entra depois.');
+        leuPag = true;
+        atualizadas += atualizarPagamentosAntigos(parsePlanilha1(linhasPag));
+      }
+    }
+  } catch (e) {
+    statusAntigos();
+    mostrarErro('⚠️ Representantes antigos: ' + e.message);
+    return;
+  }
+  if (atualizadas) antigosMudaram();
+  statusAntigos(leuPag ? atualizadas.toLocaleString('pt-BR') + ' notas com pagamento novo' : '');
+  if (vendas) { antigosArquivo = vendas; abrirModalAntigos(); }
+}
+
+function abrirModalAntigos() {
+  const nomes = [...new Set([...Object.keys(antigos.reps), ...Object.keys(antigosArquivo || {})])];
+  if (!nomes.length) { mostrarErro('⚠️ Selecione antes o arquivo de vendas (CSV) dos representantes antigos.'); return; }
+  const itens = nomes.map(nome => ({ nome, salvo: !!antigos.reps[nome], ...resumoRep((antigosArquivo || {})[nome] || antigos.reps[nome]) }));
+  itens.sort((a, b) => dataNum(b.ultima) - dataNum(a.ultima) || a.nome.localeCompare(b.nome));
+  // Sugestão: sem venda nos 60 dias anteriores à última venda do arquivo
+  const lim = itens[0].ultima.split('/');
+  const corte = new Date(+lim[2], +lim[1] - 1, +lim[0] - 60);
+  const corteNum = corte.getFullYear() * 10000 + (corte.getMonth() + 1) * 100 + corte.getDate();
+  itens.forEach(i => { i.marcado = i.salvo || (!!antigosArquivo && !Object.keys(antigos.reps).length && dataNum(i.ultima) < corteNum); });
+  itens.sort((a, b) => b.marcado - a.marcado); // marcados primeiro, cada grupo por data
+  const lista = document.getElementById('antigosLista');
+  lista.textContent = '';
+  itens.forEach(i => {
+    const label = document.createElement('label');
+    label.className = 'antigo-linha';
+    label.dataset.busca = normalizar(i.nome);
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.dataset.nome = i.nome;
+    chk.checked = i.marcado;
+    const nome = document.createElement('span');
+    nome.textContent = i.nome;
+    const info = document.createElement('small');
+    info.textContent = 'última venda ' + (i.ultima || '—') + ' · ' + i.docs.toLocaleString('pt-BR') + ' notas · ' + fmt(i.valor);
+    label.append(chk, nome, info);
+    lista.appendChild(label);
+  });
+  lista.onchange = contarAntigos;
+  document.getElementById('antigosBusca').value = '';
+  contarAntigos();
+  document.getElementById('modalAntigos').style.display = 'flex';
+}
+function fecharModalAntigos() {
+  document.getElementById('modalAntigos').style.display = 'none';
+  antigosArquivo = null;
+}
+function contarAntigos() {
+  document.getElementById('antigosConta').textContent = document.querySelectorAll('#antigosLista input:checked').length + ' marcados como antigos';
+}
+function filtrarAntigos(t) {
+  document.querySelectorAll('.antigo-linha').forEach(l => { l.style.display = l.dataset.busca.includes(normalizar(t)) ? '' : 'none'; });
+}
+function marcarAntigos(v) {
+  document.querySelectorAll('.antigo-linha').forEach(l => { if (l.style.display !== 'none') l.querySelector('input').checked = v; });
+  contarAntigos();
+}
+
+function salvarListaAntigos() {
+  const marcados = new Set(Array.from(document.querySelectorAll('#antigosLista input:checked'), c => c.dataset.nome));
+  const saem = Object.keys(antigos.reps).filter(n => !marcados.has(n));
+  if (saem.length && !confirm('Remover dos antigos: ' + saem.join(', ') + '?')) return;
+  saem.forEach(n => { delete antigos.reps[n]; });
+  const novos = {};
+  marcados.forEach(n => { if (antigosArquivo && antigosArquivo[n]) novos[n] = antigosArquivo[n]; });
+  mesclarAntigos(antigos, { reps: novos, pag: {} });
+  for (const r in novos) for (const c in novos[r]) for (const d in novos[r][c]) novos[r][c][d][1] = Math.round(novos[r][c][d][1] * 100) / 100;
+  if (dados1) atualizarPagamentosAntigos(parsePlanilha1(dados1));
+  fecharModalAntigos();
+  antigosMudaram();
+}
+
+function antigosMudaram() {
+  antigosPendente = true;
+  statusAntigos();
+  calcular();
+  salvarAntigos();
+}
+
+async function compactar(texto) {
+  return new Response(new Blob([texto]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+}
+async function descompactar(buffer) {
+  return new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+
+async function baixarAntigos() {
+  const r = await chamarDrive('antigos', {});
+  return { id: r.id, dados: JSON.parse(await descompactar(deBase64(r.conteudo))) };
+}
+
+async function salvarAntigos() {
+  if (!driveCfg || !antigosPendente || antigosSalvando) return;
+  antigosSalvando = true;
+  try {
+    for (let tentativa = 0; antigosPendente && tentativa < 4; tentativa++) {
+      antigosPendente = false; // uma mudança feita durante o envio marca de novo
+      try {
+        const r = await chamarDrive('salvarAntigos', { anterior: driveAntigosId, conteudo: paraBase64(await compactar(JSON.stringify(antigos))) });
+        if (r.conflito) { // outra pessoa salvou antes: junta as duas versões e envia de novo
+          const outro = await baixarAntigos();
+          antigos = mesclarAntigos(outro.dados, antigos);
+          driveAntigosId = outro.id;
+          antigosPendente = true;
+        } else driveAntigosId = r.id;
+      } catch (e) { antigosPendente = true; throw e; }
+    }
+    statusAntigos();
+  } catch (e) {
+    statusDrive('erro', 'Antigos não salvos');
+    document.getElementById('antigosStatus').textContent = 'Não foi salvo no Drive: ' + e.message + ' O sistema tenta de novo sozinho.';
+  } finally {
+    antigosSalvando = false;
+  }
+}
+
 // ─── GOOGLE DRIVE (via Apps Script) ───
 // O endereço e a chave ficam só no navegador de quem usa; nunca no código publicado.
 const DRIVE_CFG = 'comissoes_drive_cfg';
@@ -3898,7 +4271,14 @@ async function sincronizarDrive() {
     drivePasta = r.pasta || '';
     if (r.repasses) aplicarRepassesDrive(r.repasses);
     driveRev = r.rev;
+    let recalcular = false;
+    if (antigosPendente) salvarAntigos();
+    else if (r.antigos && r.antigos !== driveAntigosId && !antigosSalvando) {
+      const a = await baixarAntigos();
+      if (!antigosPendente) { antigos = a.dados; driveAntigosId = a.id; recalcular = true; }
+    }
     if (r.base && r.base.id !== driveBaseId && !_selecaoNova) await baixarBase(r.base);
+    else if (recalcular && !_selecaoNova) calcular();
     if (_selecaoNova) {
       if (_calculado === _brutos) enviarBase(); // tenta de novo o que falhou antes
       else if (!driveEnviando) statusDrive('ocupado', 'Planilhas a calcular');
@@ -4006,7 +4386,8 @@ async function conectarDrive(cfg) {
   driveFila = {};
   for (const k in repasseState) if (repasseState[k]) driveFila[k] = true;
   driveCfg = cfg;
-  driveRev = ''; driveBaseId = '';
+  driveRev = ''; driveBaseId = ''; driveAntigosId = '';
+  antigosPendente = Object.keys(antigos.reps).length > 0;
   gravarLocal(DRIVE_CFG, cfg);
   gravarLocal(DRIVE_FILA, driveFila);
   if (_selecaoNova && _calculado === _brutos) await enviarBase();
@@ -4031,7 +4412,7 @@ async function conectarPeloFormulario() {
 function desconectarDrive() {
   const pendentes = Object.keys(driveFila).length;
   if (pendentes && !confirm(pendentes + ' marcação(ões) ainda não foram salvas no Drive e serão perdidas. Desconectar mesmo assim?')) return;
-  driveCfg = null; driveFila = {}; driveRev = ''; driveBaseId = ''; drivePasta = '';
+  driveCfg = null; driveFila = {}; driveRev = ''; driveBaseId = ''; driveAntigosId = ''; drivePasta = '';
   gravarLocal(DRIVE_CFG, null);
   gravarLocal(DRIVE_FILA, null);
   statusDrive('', 'Conectar Drive');
@@ -4087,7 +4468,7 @@ async function abrirLinkDeAcesso() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) sincronizarDrive(); });
   window.addEventListener('online', sincronizarDrive);
   window.addEventListener('beforeunload', e => {
-    if (driveCfg && _selecaoNova && _calculado === _brutos) e.preventDefault(); // planilhas ainda não salvas
+    if (antigosPendente || antigosSalvando || (driveCfg && _selecaoNova && _calculado === _brutos)) e.preventDefault(); // planilhas ainda não salvas
   });
   window.addEventListener('hashchange', async () => { if (location.hash.startsWith('#acesso=') && !(await abrirLinkDeAcesso())) sincronizarDrive(); });
 })();
@@ -4188,6 +4569,28 @@ async function abrirLinkDeAcesso() {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
         Gerar Relatório
       </button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL REPRESENTANTES ANTIGOS -->
+<div id="modalAntigos" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:2000;align-items:center;justify-content:center">
+  <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:24px;width:640px;max-width:95vw;max-height:90vh;display:flex;flex-direction:column">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <div style="font-family:Syne,sans-serif;font-size:1rem;font-weight:800">Quem já saiu?</div>
+      <button onclick="fecharModalAntigos()" aria-label="Fechar" style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:1.2rem">✕</button>
+    </div>
+    <p style="font-size:0.82rem;color:var(--text2);line-height:1.5;margin-bottom:14px">Marque só quem saiu e ainda tem comissão a receber. Na primeira vez, já vêm marcados os que não vendem há mais de 60 dias.</p>
+    <input class="suporte-input" id="antigosBusca" type="text" placeholder="Buscar representante..." aria-label="Buscar representante" oninput="filtrarAntigos(this.value)">
+    <div style="display:flex;gap:8px;margin:12px 0;align-items:center;flex-wrap:wrap">
+      <button class="filtro-acao-btn" onclick="marcarAntigos(true)">Marcar todos</button><span class="filtro-sep">·</span>
+      <button class="filtro-acao-btn" onclick="marcarAntigos(false)">Desmarcar todos</button>
+      <span id="antigosConta" style="margin-left:auto;font-size:0.76rem;color:var(--text2)"></span>
+    </div>
+    <div id="antigosLista" style="overflow-y:auto;flex:1;min-height:120px"></div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
+      <button class="btn-ghost" onclick="fecharModalAntigos()">Cancelar</button>
+      <button class="btn-primary" style="flex:none" onclick="salvarListaAntigos()">Salvar antigos</button>
     </div>
   </div>
 </div>
